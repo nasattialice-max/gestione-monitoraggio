@@ -34,9 +34,16 @@ service cloud.firestore {
     match /jumps/{id}    { allow read: if isStaff(); allow write: if isAdmin(); }
     match /vbt/{id}      { allow read: if isStaff(); allow write: if isAdmin(); }   // GymAware / Vitruve
 
-    // Ciclo: solo amministratore. Se in config.js metti COACH_ACCESS.ciclo = true,
-    // cambia "isAdmin()" in "isStaff()" nella riga "allow read" qui sotto.
-    match /cycles/{id} { allow read: if isAdmin(); allow write: if isAdmin(); }
+    // Ciclo: lo staff legge, l'amministratore modifica.
+    match /cycles/{id} { allow read: if isStaff(); allow write: if isAdmin(); }
+
+    // Note sulle giocatrici: lo staff le legge e le scrive; ognuno cancella le proprie, l'amministratore tutte.
+    match /notes/{id} {
+      allow read: if isStaff();
+      allow create: if isStaff() && request.resource.data.authorEmail == email();
+      allow update: if isAdmin();
+      allow delete: if isAdmin() || (isStaff() && resource.data.authorEmail == email());
+    }
 
     // Appuntamenti: li vedono anche le giocatrici, li inserisce lo staff.
     match /events/{id} {

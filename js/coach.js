@@ -1,20 +1,31 @@
-import { TEAM_NAME, DEFAULT_MVT, QUESTIONNAIRES, COACH_ACCESS, EVENT_TYPES } from "./config.js";
+import { TEAM_NAME, DEFAULT_MVT, QUESTIONNAIRES, COACH_ACCESS, EVENT_TYPES, ATHLETE_STATUS, TARGET_VELOCITIES, MIN_PER_SET } from "./config.js";
 import { buildJumps, buildVbt, readTable, detectKind, sourceFromName } from "./importcsv.js";
 import { db, hashPin, newId } from "./db.js";
 import * as C from "./calc.js";
 import { esc, $, $$, toast, demoBanner, download, scaleColor, ask } from "./ui.js";
 
 const app = $("#app"), dlg = $("#dlg");
-const S = { date: C.today(), user: null, athletes: [], roster: [], entries: [], cycles: [], events: [], jumps: [], vbt: [], staff: [],
+const S = { date: C.today(), user: null, athletes: [], roster: [], entries: [], cycles: [], events: [], jumps: [], vbt: [], notes: [], staff: [],
   view: "dash", aid: null, tab: "mon", period: 90, exercise: null, week: null };
 const isAdmin = () => S.user?.role === "admin";
 const canCiclo = () => isAdmin() || COACH_ACCESS.ciclo;
 const canDash = () => isAdmin() || COACH_ACCESS.dashboard;
 const canProfili = () => isAdmin() || COACH_ACCESS.profili;
-const jumpsOf = id => S.jumps.filter(j => j.athleteId === id);
+// salti: pedane (VALD/CSV/inserimento test) + CMJ scritto dalle giocatrici nel questionario palestra
+const playerJumps = id => S.entries.filter(e => e.athleteId === id && e.type === "palestra" && Number(e.data?.cmjAltezza) > 0).map(e => {
+  const kg = Number(athlete(id)?.peso) || null, pp = e.data.cmjPower != null ? Number(e.data.cmjPower) : null;
+  return { id: "p_" + e.id, athleteId: id, date: e.date, testType: "CMJ", jumpHeight: Number(e.data.cmjAltezza),
+    rsiMod: e.data.cmjRsi != null ? Number(e.data.cmjRsi) : null, pp, ppBM: pp && kg ? pp / kg : null, source: "giocatrice" };
+});
+const jumpsOf = id => S.jumps.filter(j => j.athleteId === id).concat(playerJumps(id));
+const notesOf = id => S.notes.filter(n => n.athleteId === id).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+const SRC = { "vald-api": "VALD automatico", vald: "VALD", csv: "CSV", gymaware: "GymAware", vitruve: "Vitruve", manuale: "Inserito", file: "File", giocatrice: "Giocatrice" };
+const age = d => { if (!d) return null; const b = C.parse(d), t = new Date(); let a = t.getFullYear() - b.getFullYear(); if (t < new Date(t.getFullYear(), b.getMonth(), b.getDate())) a--; return a; };
+const statusPill = a => a.stato && a.stato !== "Disponibile" ? pill(a.stato, ATHLETE_STATUS[a.stato] || "info") : "";
+const initials = n => n.split(/\s+/).map(x => x[0] || "").join("").slice(0, 2).toUpperCase();
 const monday = d => C.addDays(d, -((C.parse(d).getDay() + 6) % 7));
 const charts = [];
-const portalUrl = id => { const u = new URL("atleta.html", location.href); if (id) u.searchParams.set("a", id); return u.href; };
+const portalUrl = id => { const u = new URL("atleta.html", location.href); if (id) u.searchParams.set("a", id); if (db.mode === "demo" && location.search.includes("demo")) u.searchParams.set("demo", ""); return u.href; };
 const athlete = id => S.athletes.find(a => a.id === id);
 // invii delle giocatrici + sedute VBT importate da GymAware/Vitruve (come "palestra")
 const vbtAsEntry = v => ({ id: v.id, athleteId: v.athleteId, type: "palestra", date: v.date, createdAt: 0, source: v.source,
@@ -42,9 +53,9 @@ async function start() {
 async function loadAll() {
   app.innerHTML = `<p class="empty">Carico i dati…</p>`;
   try {
-    const [ath, ros, ent, cyc, ev, ju, vb] = await Promise.all([db.listAthletes(), db.getRoster(), db.listEntries(),
-      canCiclo() ? db.listCycles() : [], db.listEvents(), db.listJumps(), db.listVbt()]);
-    S.athletes = ath; S.roster = ros; S.entries = C.latestEntries(ent); S.cycles = cyc; S.events = ev; S.jumps = ju; S.vbt = vb;
+    const [ath, ros, ent, cyc, ev, ju, vb, no] = await Promise.all([db.listAthletes(), db.getRoster(), db.listEntries(),
+      canCiclo() ? db.listCycles() : [], db.listEvents(), db.listJumps(), db.listVbt(), db.listNotes()]);
+    S.athletes = ath; S.roster = ros; S.entries = C.latestEntries(ent); S.cycles = cyc; S.events = ev; S.jumps = ju; S.vbt = vb; S.notes = no;
     S.staff = isAdmin() ? await db.listStaff() : [];
   } catch (e) {
     app.innerHTML = `<div class="wrap"><div class="card"><h2>Errore nel caricamento</h2><p class="mut">${esc(e.message)}</p>
@@ -98,7 +109,8 @@ function route() {
   const h = location.hash.slice(1);
   if (h.startsWith("atleta-")) { S.view = "atleta"; S.aid = h.slice(7); } else { S.view = h || "dash"; S.aid = null; }
   if (S.view === "atleta" && (!athlete(S.aid) || !canProfili())) S.view = "dash";
-  if (["rosa", "dati"].includes(S.view) && !isAdmin()) S.view = "dash";
+  if (["rosa", "dati", "test"].includes(S.view) && !isAdmin()) S.view = "dash";
+  if (S.view === "profili" && !canProfili()) S.view = "dash";
   if (S.view === "dash" && !canDash()) S.view = "cal";
   render();
 }
@@ -108,8 +120,10 @@ function shell(body) {
   app.innerHTML = `<header class="top"><div class="wrap">
       <span class="brand">🏐 ${esc(TEAM_NAME)}</span>
       ${canDash() ? `<a class="btn ${S.view === "dash" ? "" : "ghost"} sm" href="#dash">Dashboard</a>` : ""}
+      ${canProfili() ? `<a class="btn ${S.view === "profili" || S.view === "atleta" ? "" : "ghost"} sm" href="#profili">Profili</a>` : ""}
       <a class="btn ${S.view === "cal" ? "" : "ghost"} sm" href="#cal">Calendario</a>
-      ${isAdmin() ? `<a class="btn ${S.view === "rosa" ? "" : "ghost"} sm" href="#rosa">Giocatrici</a>
+      ${isAdmin() ? `<a class="btn ${S.view === "test" ? "" : "ghost"} sm" href="#test">Test</a>
+      <a class="btn ${S.view === "rosa" ? "" : "ghost"} sm" href="#rosa">Rosa</a>
       <a class="btn ${S.view === "dati" ? "" : "ghost"} sm" href="#dati">Dati</a>` : ""}
       <span class="small mut" title="${esc(S.user.email)}">${isAdmin() ? "👑" : "🧢"} ${esc(S.user.name || S.user.email)}</span>
       <input type="date" id="dt" value="${S.date}" style="width:auto">
@@ -126,6 +140,8 @@ function render() {
   if (S.view === "dati") return datiView();
   if (S.view === "atleta") return profileView();
   if (S.view === "cal") return calView();
+  if (S.view === "profili") return profiliView();
+  if (S.view === "test") return testView();
   return dashView();
 }
 
@@ -161,10 +177,10 @@ function dashView() {
         const ph = C.PHASES[r.phase.key];
         const bs = r.lastGym ? C.bestSet(r.lastGym.data.sets) : null;
         return `<tr class="click" data-id="${a.id}">
-          <td><b>${esc(a.name)}</b>${a.ruolo ? `<div class="small mut">${esc(a.ruolo)}</div>` : ""}</td>
+          <td><b>${esc(a.name)}</b> ${statusPill(a)}${a.ruolo ? `<div class="small mut">${esc(a.ruolo)}</div>` : ""}</td>
           <td>${r.h != null ? pill(r.h, r.h >= 20 ? "high" : r.h >= 15 ? "mid" : "ok") : pill("non compilato")}</td>
           <td>${r.m ? `${fmtN(r.m.data.oreSonno)} h · ${r.m.data.sonno}/7` : "—"}</td>
-          <td>${r.m ? `<span class="pill" style="background:${scaleColor(r.m.data.doms)}">${r.m.data.doms}</span>` : "—"}</td>
+          <td>${r.m ? `<span class="pill" style="background:${scaleColor(r.m.data.doms)}">${r.m.data.doms}</span>${r.m.data.domsZone?.length ? `<div class="small mut">${esc(r.m.data.domsZone.join(", "))}</div>` : ""}` : "—"}</td>
           <td>${r.cmj ? `${fmtN(r.cmj.last.jumpHeight)} cm ${r.cmj.pct != null && r.cmj.n >= 3 ? pill((r.cmj.pct >= 0 ? "+" : "") + fmtN(r.cmj.pct, 0) + "%", r.cmj.pct <= -7 ? "mid" : "ok") : ""}<div class="small mut">${C.itDate(r.cmj.last.date)}</div>` : "—"}</td>
           ${canCiclo() ? `<td><span class="pill" style="background:${ph.color}33;color:${ph.color}">${ph.label}${r.phase.day ? ` · g${r.phase.day}` : ""}</span></td>` : ""}
           <td>${r.loadYesterday ? Math.round(r.loadYesterday) : "—"}</td>
@@ -206,7 +222,7 @@ function rosaView() {
       }).join("") || `<tr><td colspan="6" class="empty">Ancora nessuna giocatrice.</td></tr>`}</tbody></table></div>
     <div class="card"><div class="row"><h2 style="margin:0;flex:1">🧢 Staff (accessi allenatori)</h2><button class="sm" id="newst">+ Aggiungi allenatore</button></div>
       <p class="mut small">Gli allenatori entrano dalla stessa pagina con la loro email ("Primo accesso: crea la password").
-      Vedono ${[COACH_ACCESS.dashboard && "dashboard", COACH_ACCESS.profili && "profili", COACH_ACCESS.ciclo && "ciclo"].filter(Boolean).join(", ") || "solo il calendario"} e inseriscono gli appuntamenti; non modificano rosa e dati.</p>
+      Vedono dashboard, profili e test; modificano solo il calendario e possono scrivere note sulle giocatrici. Non toccano rosa, test e dati.</p>
       <table><thead><tr><th>Nome</th><th>Email</th><th>Ruolo</th><th></th></tr></thead><tbody>
       ${S.staff.map(p => `<tr><td>${esc(p.name || "")}</td><td>${esc(p.email || p.id)}</td><td>${p.role === "admin" ? "Amministratore" : "Allenatore"}</td>
         <td><button class="danger sm" data-dst="${esc(p.email || p.id)}">Rimuovi</button></td></tr>`).join("") || `<tr><td colspan="4" class="mut">Nessun allenatore aggiunto.</td></tr>`}</tbody></table></div>`);
@@ -219,7 +235,7 @@ function rosaView() {
     dlg.innerHTML = `<h2>Nuovo allenatore</h2>
       <label class="f"><span>Nome</span><input id="s_n"></label>
       <label class="f"><span>Email (quella con cui entrerà)</span><input id="s_e" type="email"></label>
-      <label class="f"><span>Ruolo</span><select id="s_r"><option value="allenatore">Allenatore (calendario + consultazione)</option><option value="admin">Amministratore (tutto)</option></select></label>
+      <label class="f"><span>Ruolo</span><select id="s_r"><option value="allenatore">Allenatore (vede tutto, modifica calendario e note)</option><option value="admin">Amministratore (tutto)</option></select></label>
       <div class="row"><button id="s_ok">Aggiungi</button><button class="ghost" id="s_x">Annulla</button></div>`;
     dlg.showModal(); $("#s_x").onclick = () => dlg.close();
     $("#s_ok").onclick = async () => {
@@ -247,6 +263,11 @@ function editAthlete(id) {
   dlg.innerHTML = `<h2>${id ? "Modifica giocatrice" : "Nuova giocatrice"}</h2>
     <label class="f"><span>Nome e cognome</span><input id="f_name" value="${esc(a.name)}"></label>
     <label class="f"><span>Ruolo (facoltativo)</span><input id="f_ruolo" value="${esc(a.ruolo || "")}" placeholder="Palleggiatrice, centrale…"></label>
+    <div class="row"><label class="f" style="flex:1"><span>Data di nascita</span><input type="date" id="f_nas" value="${esc(a.nascita || "")}"></label>
+      <label class="f" style="width:110px"><span>Altezza (cm)</span><input type="number" id="f_alt" value="${a.altezza ?? ""}"></label>
+      <label class="f" style="width:110px"><span>Peso (kg)</span><input type="number" step="0.1" id="f_peso" value="${a.peso ?? ""}"></label></div>
+    <label class="f"><span>Stato</span><select id="f_stato">${Object.keys(ATHLETE_STATUS).map(k => `<option ${k === (a.stato || "Disponibile") ? "selected" : ""}>${k}</option>`).join("")}</select></label>
+    <label class="f"><span>Infortunio / note mediche (visibile allo staff)</span><textarea id="f_inf" rows="2">${esc(a.infortunio || "")}</textarea></label>
     <label class="f"><span>PIN portale (4 cifre)</span><div class="row"><input id="f_pin" value="${esc(a.pin || "")}" maxlength="4" inputmode="numeric" style="max-width:120px"><button class="ghost sm" id="rnd">Genera</button></div></label>
     <label class="f"><span>Nome in VALD / GymAware / Vitruve (se diverso, per collegare i test)</span><input id="f_vald" value="${esc(a.valdName || "")}" placeholder="es. Rossi Giulia"></label>
     <label class="f"><span>MVT squat per 1RM stimato (m/s)</span><input id="f_mvt" type="number" step="0.01" value="${a.mvt ?? DEFAULT_MVT}" style="max-width:120px"></label>
@@ -262,7 +283,9 @@ function editAthlete(id) {
     if (!name) return toast("Manca il nome");
     if (!/^\d{4}$/.test(pin)) return toast("Il PIN deve avere 4 cifre");
     const upd = { ...a, name, ruolo: $("#f_ruolo").value.trim(), pin, mvt: Number($("#f_mvt").value) || DEFAULT_MVT,
-      contraccezione: $("#f_cc").checked, valdName: $("#f_vald").value.trim(), active: $("#f_act").checked, note: $("#f_note").value };
+      contraccezione: $("#f_cc").checked, valdName: $("#f_vald").value.trim(),
+      nascita: $("#f_nas").value || null, altezza: Number($("#f_alt").value) || null, peso: Number($("#f_peso").value) || null,
+      stato: $("#f_stato").value, infortunio: $("#f_inf").value.trim(), active: $("#f_act").checked, note: $("#f_note").value };
     const salt = newId();
     const pub = { id: a.id, name, active: upd.active, salt, pinHash: await hashPin(salt, pin) };
     const roster = [...S.roster.filter(r => r.id !== a.id), pub];
@@ -289,12 +312,16 @@ function profileView() {
   const palestre = C.byType(E, "palestra").filter(e => e.date <= S.date);
   const lastLV = palestre.length ? C.loadVelocity(palestre[palestre.length - 1].data.sets, a.mvt || DEFAULT_MVT) : null;
   const ph = C.PHASES[r.phase.key];
-  const tabs = [["mon", "Benessere"], ["load", "Carico"], ["jump", "Salti"], ["vbt", "VBT squat"], ...(canCiclo() ? [["ciclo", "Ciclo"]] : []), ["raw", "Dati inviati"]];
+  const nN = notesOf(a.id).length;
+  const tabs = [["mon", "Benessere"], ["load", "Carico"], ["jump", "Salti"], ["vbt", "Squat F-V"], ...(canCiclo() ? [["ciclo", "Ciclo"]] : []), ["note", `Note${nN ? " (" + nN + ")" : ""}`], ["raw", "Dati inviati"]];
   if (!tabs.some(t => t[0] === S.tab)) S.tab = "mon";
   shell(`
-    <div class="row" style="margin-bottom:10px"><a href="#dash" class="btn ghost sm">← Dashboard</a>
-      <h1 style="margin:0;flex:1">${esc(a.name)} ${a.ruolo ? `<span class="mut small">${esc(a.ruolo)}</span>` : ""}</h1>
-      ${isAdmin() ? `<button class="ghost sm" id="ed">Modifica</button>` : ""}</div>
+    <div class="row" style="margin-bottom:10px"><a href="#profili" class="btn ghost sm">← Profili</a>
+      <div class="avatar">${esc(initials(a.name))}</div>
+      <div style="flex:1"><h1 style="margin:0">${esc(a.name)} ${pill(a.stato || "Disponibile", ATHLETE_STATUS[a.stato || "Disponibile"])}</h1>
+        <div class="small mut">${[a.ruolo, age(a.nascita) != null ? age(a.nascita) + " anni" : null, a.altezza ? a.altezza + " cm" : null, a.peso ? fmtN(a.peso) + " kg" : null].filter(Boolean).map(esc).join(" · ")}</div></div>
+      ${isAdmin() ? `<a class="btn ghost sm" href="#test">+ Test</a><button class="ghost sm" id="ed">Modifica</button>` : ""}</div>
+    ${a.infortunio ? `<div class="card" style="border-color:var(--bad)"><b>🩹 Infortunio / note mediche:</b> ${esc(a.infortunio)}</div>` : ""}
     <div class="grid g4" style="margin-bottom:14px">
       <div class="kpi"><div class="v">${r.h ?? "—"}<span class="small mut">/28</span></div><div class="l">Hooper oggi ${r.base.n >= 7 ? `· media ${fmtN(r.base.mean)}` : ""}</div></div>
       <div class="kpi"><div class="v">${r.ac.ratio != null ? fmtN(r.ac.ratio, 2) : "—"}</div><div class="l">ACWR (acuto ${Math.round(r.ac.acute)} / cronico ${Math.round(r.ac.chronicWeek)} UA)</div></div>
@@ -311,7 +338,7 @@ function profileView() {
   $$("[data-p]").forEach(b => b.onclick = () => { S.period = Number(b.dataset.p); profileView(); });
   const from = S.period ? C.addDays(S.date, -S.period + 1) : "0000";
   const inP = e => e.date >= from && e.date <= S.date;
-  ({ mon: tabMon, load: tabLoad, jump: tabJump, vbt: tabVbt, ciclo: tabCiclo, raw: tabRaw })[S.tab](a, E, inP, from);
+  ({ mon: tabMon, load: tabLoad, jump: tabJump, vbt: tabVbt, ciclo: tabCiclo, note: tabNote, raw: tabRaw })[S.tab](a, E, inP, from);
 }
 
 function chart(id, cfg) {
@@ -329,9 +356,10 @@ function tabMon(a, E, inP, from) {
   T.innerHTML = `<div class="grid g2">
     <div class="card"><h3>Hooper (sonno, fatica, stress, DOMS)</h3><div class="chart"><canvas id="c1"></canvas></div></div>
     <div class="card"><h3>Ore di sonno</h3><div class="chart"><canvas id="c2"></canvas></div></div></div>
-    <div class="card scroll"><h3>Ultimi questionari</h3><table><thead><tr><th>Data</th><th>Hooper</th><th>Sonno</th><th>Ore</th><th>Fatica</th><th>Stress</th><th>DOMS</th>${canCiclo() ? "<th>Ciclo</th>" : ""}<th>Note</th></tr></thead>
+    <div class="card scroll"><h3>Ultimi questionari</h3><table><thead><tr><th>Data</th><th>Hooper</th><th>Sonno</th><th>Ore</th><th>Fatica</th><th>Stress</th><th>DOMS</th><th>Zone DOMS</th>${canCiclo() ? "<th>Ciclo</th>" : ""}<th>Note</th></tr></thead>
     <tbody>${[...M].reverse().slice(0, 30).map(e => `<tr><td>${C.itDate(e.date)}</td><td><b>${C.hooper(e.data) ?? "—"}</b></td>
       ${["sonno", "oreSonno", "fatica", "stress", "doms"].map(k => `<td>${e.data[k] ?? "—"}</td>`).join("")}
+      <td class="small">${esc((e.data.domsZone || []).join(", "))}${e.data.domsNote ? `<div class="mut">${esc(e.data.domsNote)}</div>` : ""}</td>
       ${canCiclo() ? `<td>${e.data.ciclo ? `🩸 ${esc(e.data.flusso || "")} ${esc((e.data.sintomi || []).join(", "))}` : ""}</td>` : ""}<td class="small">${esc(e.data.note || "")}</td></tr>`).join("")}</tbody></table></div>`;
   const L = M.map(e => C.itDate(e.date));
   const ds = (k, l, c) => ({ type: "bar", label: l, data: M.map(e => e.data[k]), backgroundColor: c, stack: "h" });
@@ -349,11 +377,11 @@ function tabLoad(a, E, inP, from) {
   if (!first) { T.innerHTML = `<div class="card empty">Nessuna seduta registrata.</div>`; return; }
   const D = days(from > first ? from : first, S.date);
   const sess = E.filter(e => (e.type === "pallavolo" || e.type === "palestra") && inP(e));
-  T.innerHTML = `<div class="card"><h3>Carico giornaliero (RPE × minuti) e ACWR</h3><div class="chart" style="height:300px"><canvas id="c1"></canvas></div>
+  T.innerHTML = `<div class="card"><h3>Carico giornaliero (RPE × minuti; partite: set × ${MIN_PER_SET} min) e ACWR</h3><div class="chart" style="height:300px"><canvas id="c1"></canvas></div>
     <p class="small mut">ACWR = carico ultimi 7 giorni / media settimanale ultimi 28 giorni (calcolato dopo 21 giorni di dati). Fascia di riferimento 0,8–1,5.</p></div>
-    <div class="card scroll"><h3>Sedute</h3><table><thead><tr><th>Data</th><th>Tipo</th><th>RPE</th><th>Min</th><th>Carico</th><th>Dolore</th><th>Note</th></tr></thead>
+    <div class="card scroll"><h3>Sedute</h3><table><thead><tr><th>Data</th><th>Tipo</th><th>RPE</th><th>Min / set</th><th>Carico</th><th>Dolore</th><th>Note</th></tr></thead>
     <tbody>${[...sess].reverse().slice(0, 40).map(e => `<tr><td>${C.itDate(e.date)}</td><td>${QUESTIONNAIRES[e.type].icon} ${esc(e.data.tipo || e.data.esercizio || QUESTIONNAIRES[e.type].title)}</td>
-      <td>${e.data.rpe ?? "—"}</td><td>${e.data.durata ?? "—"}</td><td><b>${Math.round(C.sessionLoad(e.data))}</b></td>
+      <td>${e.data.rpe ?? "—"}</td><td>${e.data.durata != null ? e.data.durata + " min" : e.data.set != null ? e.data.set + " set" : "—"}</td><td><b>${Math.round(C.sessionLoad(e.data))}</b></td>
       <td>${e.data.dolore ? pill(`${e.data.doloreInt ?? "?"}/10 ${(e.data.doloreZona || []).join(", ")}`, Number(e.data.doloreInt) >= 4 ? "high" : "mid") : ""}</td><td class="small">${esc(e.data.note || "")}</td></tr>`).join("")}</tbody></table></div>`;
   chart("c1", { data: { labels: D.map(C.itDate), datasets: [
     { type: "bar", label: "Carico (UA)", data: D.map(d => loads[d] || 0), backgroundColor: "#0ea5e9", yAxisID: "y" },
@@ -380,6 +408,11 @@ function tabVbt(a, E, inP) {
     <div class="grid g2">
       <div class="card"><h3>Profilo carico-velocità · ${C.itDate(last.e.date)}</h3><div class="chart"><canvas id="c1"></canvas></div>
         <p class="small mut">${last.lv.fit ? `v = ${fmtN(last.lv.fit.intercept, 3)} ${last.lv.fit.slope < 0 ? "−" : "+"} ${fmtN(Math.abs(last.lv.fit.slope), 4)}·kg · R² ${fmtN(last.lv.fit.r2, 2)}` : "Servono almeno 2 carichi diversi per il profilo."}</p></div>
+      <div class="card"><h3>Profilo ultima seduta</h3>${last.lv.fit ? `<div class="grid" style="grid-template-columns:1fr 1fr;gap:10px">
+          <div class="kpi"><div class="v">${last.lv.e1rm ? fmtN(last.lv.e1rm, 0) + " kg" : "—"}</div><div class="l">1RM stimato (MVT ${fmtN(mvt, 2)})</div></div>
+          <div class="kpi"><div class="v">${fmtN(last.lv.v0, 2)} m/s</div><div class="l">v0 (velocità a carico zero)</div></div>
+          ${TARGET_VELOCITIES.map(t => `<div class="kpi"><div class="v">${fmtN(last.lv.loadAt(t.v), 1)} kg</div><div class="l">Squat @ ${fmtN(t.v, 1)} m/s · ${esc(t.label)}</div></div>`).join("")}
+        </div>` : `<p class="mut">Servono almeno 2 carichi diversi nella stessa seduta.</p>`}</div>
       <div class="card"><h3>1RM stimato nel tempo</h3><div class="chart"><canvas id="c2"></canvas></div></div>
       <div class="card"><h3>Velocità a ${fmtN(refLoad)} kg (carico più usato)</h3><div class="chart"><canvas id="c3"></canvas></div></div>
     </div>
@@ -387,9 +420,9 @@ function tabVbt(a, E, inP) {
     <tbody>${[...rows].reverse().map(({ e, lv }) => `<tr><td>${C.itDate(e.date)}</td>
       <td class="small">${C.cleanSets(e.data.sets).map(s => `${fmtN(s.load)}@${fmtN(s.vel, 2)}`).join(" · ")}</td>
       <td><b>${lv.e1rm ? fmtN(lv.e1rm, 0) + " kg" : "—"}</b></td><td>${lv.fit ? fmtN(lv.fit.r2, 2) : "—"}</td><td>${e.data.rpe ?? "—"}</td>
-      <td class="small mut">${({ gymaware: "GymAware", vitruve: "Vitruve", file: "File" })[e.source] || "Giocatrice"}${isAdmin() && e.source ? ` <button class="danger sm" data-dv="${e.id}">✕</button>` : ""}</td>
+      <td class="small mut">${SRC[e.source] || "Giocatrice"}${isAdmin() && e.source ? ` <button class="danger sm" data-dv="${e.id}">✕</button>` : ""}</td>
       <td>${lv.fit && lv.fit.r2 < 0.9 ? pill("profilo poco affidabile", "info") : ""}</td></tr>`).join("")}</tbody></table>
-    <p class="small mut">1RM stimato = carico al quale la retta carico-velocità incontra la MVT. Affidabile con ≥3 carichi ben distanziati e R² ≥ 0,9.</p></div>`;
+    <p class="small mut">Seduta = per ogni carico la ripetizione più veloce. 1RM stimato = carico al quale la retta carico-velocità incontra la MVT. Affidabile con ≥3 carichi ben distanziati e R² ≥ 0,9.</p></div>`;
   $$("[data-ex]").forEach(b => b.onclick = () => { S.exercise = b.dataset.ex; profileView(); });
   $$("[data-dv]").forEach(b => b.onclick = async () => { if (!(await ask("Eliminare questa seduta importata?"))) return; await db.deleteVbt(b.dataset.dv); S.vbt = S.vbt.filter(v => v.id !== b.dataset.dv); profileView(); });
   const pts = last.lv.pts;
@@ -410,7 +443,7 @@ function tabCiclo(a, E, inP) {
   const manual = S.cycles.filter(c => c.athleteId === a.id);
   const starts = C.cycleStarts(M, manual.map(c => c.start));
   const T = $("#tab");
-  if (a.contraccezione) { T.innerHTML = `<div class="card">Contraccezione ormonale indicata nella scheda: le fasi non vengono stimate. <button class="ghost sm" id="ed2">Modifica scheda</button></div>`; $("#ed2").onclick = () => editAthlete(a.id); return; }
+  if (a.contraccezione) { T.innerHTML = `<div class="card">Contraccezione ormonale indicata nella scheda: le fasi non vengono stimate.</div>`; return; }
   // tabella per fase sul periodo selezionato
   const loads = C.dailyLoads(E);
   const acc = {};
@@ -434,15 +467,15 @@ function tabCiclo(a, E, inP) {
       ${starts.length ? `Prossimo ciclo previsto: ${C.itDate(C.addDays(starts[starts.length - 1], C.cycleLength(starts)))}.` : ""}</p>
       <p class="small mut">Stima per calendario (non misura ormonale): da usare come indicazione, non per decisioni cliniche.</p></div>
     <div class="card"><h3>Inizi del ciclo</h3>
-      <div class="row" style="margin-bottom:10px"><input type="date" id="cs" style="max-width:180px"><button class="sm" id="addc">+ Aggiungi inizio</button></div>
+      ${isAdmin() ? `<div class="row" style="margin-bottom:10px"><input type="date" id="cs" style="max-width:180px"><button class="sm" id="addc">+ Aggiungi inizio</button></div>` : ""}
       <ul class="clean">${[...starts].reverse().map(s => {
         const man = manual.find(c => c.start === s);
-        return `<li style="margin:4px 0">${C.itDateLong(s)} ${man ? `<button class="ghost sm" data-dc="${man.id}">✕</button>` : `<span class="small mut">(dal questionario)</span>`}</li>`;
+        return `<li style="margin:4px 0">${C.itDateLong(s)} ${man ? (isAdmin() ? `<button class="ghost sm" data-dc="${man.id}">✕</button>` : "") : `<span class="small mut">(dal questionario)</span>`}</li>`;
       }).join("") || `<li class="mut">Nessuno: arrivano dal questionario del mattino ("Hai il ciclo oggi?") o puoi aggiungerli qui.</li>`}</ul></div></div>
     <div class="card scroll"><h3>Performance per fase (periodo selezionato)</h3><table><thead><tr><th>Fase</th><th>Giorni</th><th>Hooper medio</th><th>DOMS medio</th><th>Ore sonno</th><th>Carico medio/seduta-giorno</th><th>1RM stim. medio</th></tr></thead>
     <tbody>${order.map(k => { const o = acc[k]; return `<tr><td><span class="pill" style="background:${C.PHASES[k].color}33;color:${C.PHASES[k].color}">${C.PHASES[k].label}</span></td>
       ${o ? `<td>${o.n}</td><td>${fmtN(avg(o.h))}</td><td>${fmtN(avg(o.doms))}</td><td>${fmtN(avg(o.ore))}</td><td>${fmtN(avg(o.load), 0)}</td><td>${o.e1.length ? fmtN(avg(o.e1), 0) + " kg" : "—"}</td>` : `<td colspan="6" class="mut">nessun dato</td>`}</tr>`; }).join("")}</tbody></table></div>`;
-  $("#addc").onclick = async () => {
+  if ($("#addc")) $("#addc").onclick = async () => {
     const v = $("#cs").value; if (!v) return toast("Scegli una data");
     await db.addCycle({ athleteId: a.id, start: v, createdAt: Date.now() });
     S.cycles = await db.listCycles(); profileView();
@@ -456,8 +489,9 @@ function tabRaw(a, E, inP) {
     <tbody>${L.map(e => `<tr><td>${C.itDate(e.date)}</td><td>${QUESTIONNAIRES[e.type]?.icon || ""} ${esc(QUESTIONNAIRES[e.type]?.title || e.type)}</td>
       <td class="small mut">${e.createdAt ? new Date(e.createdAt).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : ""}</td>
       <td class="small">${esc(Object.entries(e.data).filter(([k]) => canCiclo() || !["ciclo", "flusso", "sintomi"].includes(k)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.map(x => typeof x === "object" ? `${x.load}@${x.vel}` : x).join(", ") : v}`).join(" · "))}</td>
-      <td>${isAdmin() ? `<button class="danger sm" data-del="${e.id}">Elimina</button>` : ""}</td></tr>`).join("")}</tbody></table>
+      <td class="row">${isAdmin() && !e.source ? `<button class="ghost sm" data-me="${e.id}">Modifica</button><button class="danger sm" data-del="${e.id}">Elimina</button>` : e.source ? `<span class="small mut">${esc(SRC[e.source] || "")}</span>` : ""}</td></tr>`).join("")}</tbody></table>
     <p class="small mut">Se una giocatrice invia due volte lo stesso questionario nello stesso giorno, vale l'ultimo.</p></div>`;
+  $$("[data-me]").forEach(b => b.onclick = () => editEntry(S.entries.find(e => e.id === b.dataset.me)));
   $$("[data-del]").forEach(b => b.onclick = async () => {
     if (!(await ask("Eliminare definitivamente questo invio?"))) return;
     await db.deleteEntry(b.dataset.del); S.entries = S.entries.filter(e => e.id !== b.dataset.del); profileView();
@@ -467,7 +501,7 @@ function tabRaw(a, E, inP) {
 function tabJump(a, E, inP) {
   const J = jumpsOf(a.id).filter(inP);
   const T = $("#tab");
-  if (!J.length) { T.innerHTML = `<div class="card empty">Nessun salto nel periodo.<br><span class="small">Arrivano in automatico dalle pedane VALD${isAdmin() ? " oppure da Dati → Importa salti (CSV)" : ""}.</span></div>`; return; }
+  if (!J.length) { T.innerHTML = `<div class="card empty">Nessun salto nel periodo.<br><span class="small">Arrivano dalle pedane VALD, dal menu Test o dal questionario palestra delle giocatrici.</span></div>`; return; }
   const types = [...new Set(J.map(j => (j.testType || "CMJ").toUpperCase()))];
   if (!types.includes(S.jtype)) S.jtype = types.includes("CMJ") ? "CMJ" : types[0];
   const L = C.jumpSeries(J, S.jtype);
@@ -477,10 +511,10 @@ function tabJump(a, E, inP) {
     <div class="grid g2">
       <div class="card"><h3>Altezza salto (cm)</h3><div class="chart"><canvas id="c1"></canvas></div></div>
       <div class="card"><h3>RSI modificato e potenza di picco / kg</h3><div class="chart"><canvas id="c2"></canvas></div></div></div>
-    <div class="card scroll"><h3>Sessioni</h3><table><thead><tr><th>Data</th><th>Test</th><th>Altezza (cm)</th><th>RSImod</th><th>PP/kg (W/kg)</th><th>Peso (kg)</th><th>Prove</th><th>Fonte</th>${isAdmin() ? "<th></th>" : ""}</tr></thead>
+    <div class="card scroll"><h3>Sessioni</h3><table><thead><tr><th>Data</th><th>Test</th><th>Altezza (cm)</th><th>RSImod</th><th>Peak power (W)</th><th>PP/kg (W/kg)</th><th>Peso (kg)</th><th>Prove</th><th>Fonte</th>${isAdmin() ? "<th></th>" : ""}</tr></thead>
     <tbody>${[...J].sort((x, y) => y.date.localeCompare(x.date)).map(j => `<tr><td>${C.itDate(j.date)}</td><td>${esc(j.testType || "CMJ")}</td><td><b>${fmtN(j.jumpHeight)}</b></td>
-      <td>${fmtN(j.rsiMod, 2)}</td><td>${fmtN(j.ppBM, 1)}</td><td>${fmtN(j.bodyweight, 1)}</td><td>${j.trials ?? "—"}</td><td class="small mut">${j.source === "vald-api" ? "VALD automatico" : j.source === "csv" ? "CSV" : esc(j.source || "")}</td>
-      ${isAdmin() ? `<td><button class="danger sm" data-dj="${j.id}">✕</button></td>` : ""}</tr>`).join("")}</tbody></table>
+      <td>${fmtN(j.rsiMod, 2)}</td><td>${fmtN(j.pp ?? (j.ppBM && j.bodyweight ? j.ppBM * j.bodyweight : null), 0)}</td><td>${fmtN(j.ppBM, 1)}</td><td>${fmtN(j.bodyweight, 1)}</td><td>${j.trials ?? "—"}</td><td class="small mut">${esc(SRC[j.source] || j.source || "")}</td>
+      ${isAdmin() ? `<td>${j.source === "giocatrice" ? "" : `<button class="danger sm" data-dj="${j.id}">✕</button>`}</td>` : ""}</tr>`).join("")}</tbody></table>
     <p class="small mut">Per ogni giorno si tiene la prova migliore (salto più alto). L'allarme scatta se il CMJ è ≥7% sotto la media delle 6 sessioni precedenti.</p></div>`;
   $$("[data-jt]").forEach(b => b.onclick = () => { S.jtype = b.dataset.jt; profileView(); });
   $$("[data-dj]").forEach(b => b.onclick = async () => { if (!(await ask("Eliminare questo salto?"))) return; await db.deleteJump(b.dataset.dj); S.jumps = S.jumps.filter(j => j.id !== b.dataset.dj); profileView(); });
@@ -620,13 +654,159 @@ function importVbt(file, rows, done) {
   };
 }
 
+// ------------------------------------------------------------------ profili (tutte le giocatrici)
+function profiliView() {
+  const q = (S.pq || "").toLowerCase();
+  const list = active().filter(a => !q || a.name.toLowerCase().includes(q) || (a.ruolo || "").toLowerCase().includes(q));
+  const cards = list.map(a => {
+    const E = entriesOf(a.id), J = C.jumpSeries(jumpsOf(a.id).filter(j => j.date <= S.date));
+    const last6 = J.slice(-6).map(j => j.jumpHeight), cmjAvg = last6.length ? last6.reduce((s, x) => s + x, 0) / last6.length : null;
+    const gym = C.byType(E, "palestra").filter(e => e.date <= S.date && C.cleanSets(e.data.sets).length >= 2);
+    const lv = gym.length ? C.loadVelocity(gym[gym.length - 1].data.sets, a.mvt || DEFAULT_MVT) : null;
+    const m = C.onDate(E, S.date, "mattina"), h = m ? C.hooper(m.data) : null;
+    return `<a class="pcard" href="#atleta-${a.id}">
+      <div class="row"><div class="avatar">${esc(initials(a.name))}</div><div style="flex:1"><b>${esc(a.name)}</b><div class="small mut">${esc(a.ruolo || "")}</div></div>
+        ${pill(a.stato || "Disponibile", ATHLETE_STATUS[a.stato || "Disponibile"])}</div>
+      ${a.infortunio ? `<div class="small" style="color:#fca5a5;margin-top:8px">🩹 ${esc(a.infortunio)}</div>` : ""}
+      <div class="stats">
+        <div><span class="mut">CMJ media</span><b>${cmjAvg ? fmtN(cmjAvg) + " cm" : "—"}</b></div>
+        <div><span class="mut">Ultimo CMJ</span><b>${J.length ? fmtN(J[J.length - 1].jumpHeight) + " cm" : "—"}</b></div>
+        <div><span class="mut">1RM squat stim.</span><b>${lv?.e1rm ? fmtN(lv.e1rm, 0) + " kg" : "—"}</b></div>
+        <div><span class="mut">Hooper oggi</span><b>${h ?? "—"}</b></div>
+        ${TARGET_VELOCITIES.map(t => `<div><span class="mut">Squat @ ${fmtN(t.v, 1)} m/s</span><b>${lv?.fit ? fmtN(lv.loadAt(t.v), 0) + " kg" : "—"}</b></div>`).join("")}
+      </div></a>`;
+  }).join("");
+  shell(`<div class="row" style="margin-bottom:12px"><h1 style="margin:0;flex:1">Profili giocatrici</h1>
+      <input id="pq" placeholder="Cerca per nome o ruolo" value="${esc(S.pq || "")}" style="max-width:260px"></div>
+    ${list.length ? `<div class="pcards">${cards}</div>` : `<div class="card empty">Nessuna giocatrice.</div>`}`);
+  const inp = $("#pq"); inp.oninput = () => { S.pq = inp.value; profiliView(); const n = $("#pq"); n.focus(); n.setSelectionRange(n.value.length, n.value.length); };
+}
+
+// ------------------------------------------------------------------ inserimento test (amministratore)
+const parseSets = t => [...String(t || "").matchAll(/(\d+(?:[.,]\d+)?)\s*[@x×:\/]\s*(\d+(?:[.,]\d+)?)/g)]
+  .map(m => ({ load: Number(m[1].replace(",", ".")), vel: Number(m[2].replace(",", ".")) })).filter(s => s.load > 0 && s.vel > 0 && s.vel < 3);
+const setsText = sets => (sets || []).map(s => `${s.load}@${s.vel}`).join(" ");
+
+function testView() {
+  S.tdate ||= S.date;
+  const L = active(), d = S.tdate;
+  const jOn = id => S.jumps.find(j => j.athleteId === id && j.date === d && (j.testType || "CMJ") === "CMJ");
+  const vOn = id => S.vbt.find(v => v.athleteId === id && v.date === d && /squat/i.test(v.exercise));
+  shell(`
+    <div class="row" style="margin-bottom:12px"><h1 style="margin:0;flex:1">🧪 Inserisci test</h1>
+      <label class="row"><span class="mut">Giorno</span><input type="date" id="td" value="${d}" style="width:auto"></label></div>
+    <div class="card"><h2>📥 Da file (VALD, GymAware, Vitruve)</h2><p class="mut small">Trascina gli export (CSV o Excel), anche più file insieme: l'app riconosce salti e serie carico-velocità e li abbina alle giocatrici.</p>
+      <input type="file" id="jc" accept=".csv,.xlsx,.xls,text/csv" multiple></div>
+    <div class="card scroll ttable"><div class="row"><h2 style="margin:0;flex:1">🦘 CMJ (pedane)</h2>
+        <span class="mut small">Fonte</span><select id="jsrc" style="width:auto"><option value="vald">VALD</option><option value="manuale">Altro / manuale</option></select></div>
+      <table style="margin-top:10px"><thead><tr><th>Giocatrice</th><th>Altezza (cm)</th><th>RSImod</th><th>Peak power (W)</th><th>Peso (kg)</th></tr></thead><tbody>
+      ${L.map(a => { const j = jOn(a.id) || {}; return `<tr data-a="${a.id}"><td>${esc(a.name)}</td>
+        <td><input type="number" step="0.1" data-j="jumpHeight" value="${j.jumpHeight ?? ""}"></td>
+        <td><input type="number" step="0.01" data-j="rsiMod" value="${j.rsiMod ?? ""}"></td>
+        <td><input type="number" step="1" data-j="pp" value="${j.pp ?? ""}"></td>
+        <td><input type="number" step="0.1" data-j="bodyweight" value="${j.bodyweight ?? a.peso ?? ""}"></td></tr>`; }).join("")}</tbody></table></div>
+    <div class="card scroll ttable"><div class="row"><h2 style="margin:0;flex:1">🏋️ Back squat (encoder)</h2>
+        <span class="mut small">Fonte</span><select id="vsrc" style="width:auto"><option value="gymaware">GymAware</option><option value="vitruve">Vitruve</option><option value="manuale">Altro / manuale</option></select></div>
+      <p class="mut small">Scrivi le serie come <b>carico@velocità</b> separate da spazi, es. <code>40@0.85 50@0.72 60@0.58</code>. Per ogni carico metti la velocità media migliore.</p>
+      <table><thead><tr><th>Giocatrice</th><th style="width:55%">Serie</th><th>1RM stim.</th><th>@0,7</th><th>@0,5</th></tr></thead><tbody>
+      ${L.map(a => `<tr data-a="${a.id}"><td>${esc(a.name)}</td><td><input data-v="sets" value="${esc(setsText(vOn(a.id)?.sets))}" placeholder="40@0.85 50@0.72"></td>
+        <td data-o="e1"></td><td data-o="l7"></td><td data-o="l5"></td></tr>`).join("")}</tbody></table></div>
+    <div class="sticky-bottom"><button id="tsv">Salva test del ${C.itDate(d)}</button></div>`);
+  $("#td").onchange = e => { S.tdate = e.target.value || S.date; testView(); };
+  $("#jc").onchange = async e => { const files = [...e.target.files]; e.target.value = ""; for (const f of files) await importDialog(f); testView(); };
+  const preview = tr => {
+    const a = athlete(tr.dataset.a), lv = C.loadVelocity(parseSets($("[data-v]", tr).value), a.mvt || DEFAULT_MVT);
+    $("[data-o=e1]", tr).textContent = lv.e1rm ? fmtN(lv.e1rm, 0) + " kg" : "";
+    $("[data-o=l7]", tr).textContent = lv.fit ? fmtN(lv.loadAt(0.7), 0) : "";
+    $("[data-o=l5]", tr).textContent = lv.fit ? fmtN(lv.loadAt(0.5), 0) : "";
+  };
+  $$("tr[data-a]").forEach(tr => { const i = $("[data-v]", tr); if (i) { i.oninput = () => preview(tr); preview(tr); } });
+  $("#tsv").onclick = async () => {
+    const jsrc = $("#jsrc").value, vsrc = $("#vsrc").value, jumps = [], vbt = [];
+    for (const tr of $$("tr[data-a]")) {
+      const aid = tr.dataset.a;
+      if ($("[data-j]", tr)) {
+        const g = k => { const v = $(`[data-j=${k}]`, tr).value; return v === "" ? null : Number(v); };
+        if (g("jumpHeight")) {
+          const bw = g("bodyweight"), pp = g("pp");
+          const ex = jOn(aid);
+          if (ex && ex.jumpHeight === g("jumpHeight") && (ex.rsiMod ?? null) === g("rsiMod") && (ex.pp ?? null) === pp && (ex.bodyweight ?? null) === bw) continue;
+          jumps.push({ ...(ex || {}), id: ex?.id || `man_${aid}_${d}_CMJ`, athleteId: aid, date: d, testType: "CMJ", jumpHeight: g("jumpHeight"), rsiMod: g("rsiMod"), pp, bodyweight: bw,
+            ppBM: pp && bw ? C.round(pp / bw, 1) : null, source: jsrc, importedAt: Date.now() });
+        }
+      }
+      if ($("[data-v]", tr)) {
+        const sets = parseSets($("[data-v]", tr).value);
+        const exv = vOn(aid);
+        if (sets.length && !(exv && setsText(exv.sets) === setsText(sets))) vbt.push({ id: exv?.id || `${vsrc}_${aid}_${d}_Back_squat`, athleteId: aid, date: d, exercise: "Back squat", sets, reps: sets.length, source: vsrc, importedAt: Date.now() });
+      }
+    }
+    if (!jumps.length && !vbt.length) return toast("Non hai inserito nessun valore");
+    try {
+      if (jumps.length) await db.saveJumps(jumps);
+      if (vbt.length) await db.saveVbt(vbt);
+      [S.jumps, S.vbt] = await Promise.all([db.listJumps(), db.listVbt()]);
+      toast(`Salvati ${jumps.length} CMJ e ${vbt.length} profili squat`); testView();
+    } catch (e) { toast("Errore: " + e.message, 5000); }
+  };
+}
+
+// ------------------------------------------------------------------ modifica di un invio (amministratore)
+function editEntry(e) {
+  if (!e) return;
+  const keys = Object.keys(e.data);
+  const field = k => {
+    const v = e.data[k];
+    if (k === "sets") return `<input data-k="${k}" data-t="sets" value="${esc(setsText(v))}">`;
+    if (typeof v === "boolean") return `<select data-k="${k}" data-t="bool"><option value="true" ${v ? "selected" : ""}>Sì</option><option value="false" ${!v ? "selected" : ""}>No</option></select>`;
+    if (Array.isArray(v)) return `<input data-k="${k}" data-t="list" value="${esc(v.join(", "))}">`;
+    if (typeof v === "number") return `<input type="number" step="any" data-k="${k}" data-t="num" value="${v}">`;
+    return `<input data-k="${k}" data-t="str" value="${esc(v)}">`;
+  };
+  const lab = k => QUESTIONNAIRES[e.type]?.fields.find(f => f.key === k)?.label || k;
+  dlg.innerHTML = `<h2>Modifica invio · ${esc(QUESTIONNAIRES[e.type]?.title || e.type)}</h2>
+    <label class="f"><span>Giorno</span><input type="date" id="me_d" value="${e.date}"></label>
+    ${keys.map(k => `<label class="f"><span>${esc(lab(k))}</span>${field(k)}</label>`).join("")}
+    <div class="row"><button id="me_ok">Salva</button><button class="ghost" id="me_x">Annulla</button></div>`;
+  dlg.showModal();
+  $("#me_x").onclick = () => dlg.close();
+  $("#me_ok").onclick = async () => {
+    const data = {};
+    for (const i of $$("[data-k]", dlg)) {
+      const t = i.dataset.t, v = i.value;
+      data[i.dataset.k] = t === "num" ? (v === "" ? null : Number(v)) : t === "bool" ? v === "true" : t === "list" ? v.split(",").map(x => x.trim()).filter(Boolean) : t === "sets" ? parseSets(v) : v;
+    }
+    const patch = { date: $("#me_d").value || e.date, data };
+    try { await db.updateEntry(e.id, patch); Object.assign(e, patch); dlg.close(); profileView(); toast("Modificato"); }
+    catch (err) { toast("Errore: " + err.message, 5000); }
+  };
+}
+
+// ------------------------------------------------------------------ note dello staff
+function tabNote(a) {
+  const N = notesOf(a.id);
+  $("#tab").innerHTML = `<div class="card"><h3>Nuova nota</h3>
+      <textarea id="nt" rows="3" placeholder="Es. ha saltato l'allenamento per esame, riferisce fastidio alla spalla dx…"></textarea>
+      <div class="row" style="margin-top:8px"><button id="nsv">Aggiungi nota</button><span class="small mut">Visibile a tutto lo staff, non alle giocatrici.</span></div></div>
+    <div class="card"><h3>Note (${N.length})</h3>${N.length ? `<ul class="clean">${N.map(n => `<li style="padding:10px 0;border-bottom:1px solid var(--line)">
+      <div class="small mut">${new Date(n.createdAt).toLocaleString("it-IT", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })} · ${esc(n.author || n.authorEmail)}
+        ${isAdmin() || n.authorEmail === S.user.email ? `<button class="ghost sm" data-dn="${n.id}" style="margin-left:6px">Elimina</button>` : ""}</div>
+      <div style="white-space:pre-wrap">${esc(n.text)}</div></li>`).join("")}</ul>` : `<p class="mut">Nessuna nota.</p>`}</div>`;
+  $("#nsv").onclick = async () => {
+    const text = $("#nt").value.trim(); if (!text) return toast("Scrivi la nota");
+    try {
+      await db.addNote({ athleteId: a.id, text, author: S.user.name || S.user.email, authorEmail: S.user.email, createdAt: Date.now(), date: S.date });
+      S.notes = await db.listNotes(); profileView(); toast("Nota salvata");
+    } catch (e) { toast("Errore: " + e.message, 5000); }
+  };
+  $$("[data-dn]").forEach(b => b.onclick = async () => { if (!(await ask("Eliminare la nota?"))) return; await db.deleteNote(b.dataset.dn); S.notes = await db.listNotes(); profileView(); });
+}
+
 // ------------------------------------------------------------------ dati / backup
 function datiView() {
   shell(`<div class="grid g2">
     <div class="card"><h2>💾 Backup</h2><p class="mut small">Scarica tutto (rosa, invii, cicli) in un file JSON da tenere al sicuro.</p>
       <div class="row"><button id="bk">Scarica backup</button><button class="ghost" id="csv">Esporta invii in CSV (Excel)</button></div></div>
-    <div class="card"><h2>📥 Importa test (VALD, GymAware, Vitruve)</h2><p class="mut small">Trascina qui l'export (CSV o Excel). L'app riconosce da sola se sono salti (VALD ForceDecks) o serie con carico e velocità (GymAware, Vitruve) e li mette nelle schede Salti e VBT. Puoi selezionare più file insieme.</p>
-      <input type="file" id="jc" accept=".csv,.xlsx,.xls,text/csv" multiple></div>
     <div class="card"><h2>♻️ Ripristina</h2><p class="mut small">Carica un backup JSON. I dati con lo stesso identificativo vengono sovrascritti.</p>
       <input type="file" id="rs" accept=".json,application/json"></div>
     ${db.mode === "demo" ? `<div class="card"><h2>🧪 Dati di esempio</h2><p class="mut small">Crea 10 giocatrici e 8 settimane di dati finti per vedere come funziona. Solo modalità prova.</p>
@@ -642,7 +822,6 @@ function datiView() {
       e.type === "mattina" ? "" : C.sessionLoad(e.data), e.type === "mattina" ? C.hooper(e.data) : ""].map(q).join(";"));
     download(`invii-${C.today()}.csv`, "﻿" + lines.join("\n"), "text/csv");
   };
-  $("#jc").onchange = async e => { const files = [...e.target.files]; e.target.value = ""; for (const f of files) await importDialog(f); };
   $("#rs").onchange = async e => {
     const f = e.target.files[0]; if (!f) return;
     try { const data = JSON.parse(await f.text()); if (!(await ask("Ripristinare questo backup?"))) return;
@@ -659,13 +838,16 @@ async function seedDemo() {
   const names = ["Giulia Rota", "Sara Locatelli", "Martina Pesenti", "Chiara Bonetti", "Elisa Carminati", "Alice Brembilla", "Francesca Gotti", "Anna Mazzoleni", "Laura Previtali", "Sofia Arnoldi"];
   const ruoli = ["Palleggiatrice", "Opposto", "Centrale", "Centrale", "Schiacciatrice", "Schiacciatrice", "Libero", "Schiacciatrice", "Centrale", "Palleggiatrice"];
   const rnd = (a, b) => a + Math.random() * (b - a), ri = (a, b) => Math.round(rnd(a, b)), cl = (x, a, b) => Math.max(a, Math.min(b, x));
-  const data = { roster: [], athletes: {}, entries: {}, cycles: {}, jumps: {}, events: {}, staff: {} };
+  const data = { roster: [], athletes: {}, entries: {}, cycles: {}, jumps: {}, vbt: {}, notes: {}, events: {}, staff: {} };
   const end = C.today(), start = C.addDays(end, -56);
   for (let i = 0; i < names.length; i++) {
     const id = newId() + i, pin = String(1000 + ri(0, 8999)), salt = newId();
-    data.athletes[id] = { id, name: names[i], ruolo: ruoli[i], pin, mvt: 0.30, contraccezione: i === 6, active: true, note: "" };
+    data.athletes[id] = { id, name: names[i], ruolo: ruoli[i], pin, mvt: 0.30, contraccezione: i === 6, active: true, note: "",
+      nascita: `${2004 + ri(0, 6)}-0${ri(1, 9)}-1${ri(0, 9)}`, altezza: ri(168, 188), peso: 0, stato: i === 3 ? "Infortunata" : i === 8 ? "In recupero" : "Disponibile",
+      infortunio: i === 3 ? "Distorsione caviglia sx (16/11), rientro previsto metà dicembre" : i === 8 ? "Tendinopatia rotulea dx: carichi ridotti nei salti" : "" };
     data.roster.push({ id, name: names[i], active: true, salt, pinHash: await hashPin(salt, pin) });
     const base1rm = rnd(55, 90), cycL = ri(26, 31), baseJ = rnd(27, 38), bw = rnd(58, 74); let cyc0 = C.addDays(start, -ri(0, cycL));
+    data.athletes[id].peso = C.round(bw, 1);
     let fatigue = 0;
     for (let d = start; d <= end; d = C.addDays(d, 1)) {
       const dow = C.parse(d).getDay();
@@ -674,20 +856,21 @@ async function seedDemo() {
       const add = (type, dd) => { const eid = newId() + Math.random().toString(36).slice(2, 5); data.entries[eid] = { id: eid, athleteId: id, athleteName: names[i], type, date: d, createdAt: C.parse(d).getTime() + 3.6e7, data: dd }; };
       if (Math.random() < 0.88) {
         const f = fatigue + (cday <= 3 && i !== 6 ? 1 : 0);
-        add("mattina", { sonno: cl(ri(2, 4) + (Math.random() < .1 ? 2 : 0), 1, 7), oreSonno: C.round(rnd(6, 9) * 2, 0) / 2, fatica: cl(ri(2, 4) + f, 1, 7), stress: cl(ri(2, 4), 1, 7), doms: cl(ri(1, 3) + f, 1, 7),
+        add("mattina", { sonno: cl(ri(2, 4) + (Math.random() < .1 ? 2 : 0), 1, 7), oreSonno: C.round(rnd(6, 9) * 2, 0) / 2, fatica: cl(ri(2, 4) + f, 1, 7), stress: cl(ri(2, 4), 1, 7), doms: cl(ri(1, 3) + f, 1, 7), ...(f ? { domsZone: [["Quadricipiti", "Polpacci", "Glutei"][ri(0, 2)]] } : {}),
           ciclo: i !== 6 && cday <= 5, ...(i !== 6 && cday <= 5 ? { flusso: ["Normale", "Abbondante", "Leggero"][ri(0, 2)], sintomi: cday <= 2 ? ["Crampi"] : [] } : {}) });
       }
       fatigue = 0;
       if ([1, 2, 3, 4].includes(dow) || (dow === 6 && Math.random() < .8)) {
         const match = dow === 6, rpe = match ? ri(7, 9) : ri(4, 7), dur = match ? ri(90, 120) : ri(90, 120);
         const pain = Math.random() < .06;
-        add("pallavolo", { tipo: match ? "Partita" : "Allenamento", rpe, durata: dur, dolore: pain, ...(pain ? { doloreZona: [["Spalla dx", "Ginocchio dx", "Schiena", "Caviglia sx"][ri(0, 3)]], doloreInt: ri(2, 6) } : {}) });
+        add("pallavolo", { tipo: match ? "Partita campionato" : "Allenamento", rpe, ...(match ? { set: ri(2, 5) } : { durata: dur }), dolore: pain, ...(pain ? { doloreZona: [["Spalla dx", "Ginocchio dx", "Schiena", "Caviglia sx"][ri(0, 3)]], doloreInt: ri(2, 6) } : {}) });
         if (rpe >= 8) fatigue = 1;
       }
       if (dow === 1 && Math.random() < .92) {
         const tired = fatigue ? -1.5 : 0, jh = C.round(baseJ + C.diffDays(d, start) / 56 * 1.2 + rnd(-1.3, 1.3) + tired, 1);
         const jid = "demo_" + id + "_" + d;
-        data.jumps[jid] = { id: jid, athleteId: id, date: d, testType: "CMJ", jumpHeight: jh, rsiMod: C.round(jh / 100 * rnd(1.25, 1.45), 2), ppBM: C.round(jh * 1.35 + rnd(-1, 1), 1), bodyweight: C.round(bw + rnd(-.5, .5), 1), trials: 3, source: "vald-api" };
+        const ppbm = C.round(jh * 1.35 + rnd(-1, 1), 1), bwd = C.round(bw + rnd(-.5, .5), 1);
+        data.jumps[jid] = { id: jid, athleteId: id, date: d, testType: "CMJ", jumpHeight: jh, rsiMod: C.round(jh / 100 * rnd(1.25, 1.45), 2), ppBM: ppbm, pp: Math.round(ppbm * bwd), bodyweight: bwd, trials: 3, source: "vald-api" };
       }
       if ((dow === 2 || dow === 4) && Math.random() < .9) {
         const prog = C.diffDays(d, start) / 56 * 4, rm = base1rm + prog + rnd(-2, 2);
@@ -697,10 +880,11 @@ async function seedDemo() {
     }
   }
   const wk = monday(C.today());
-  const evs = [[0, "17:30", "19:00", "Palestra", "Forza + test CMJ pedane", "Palestra N Personal Fit Life"], [1, "19:00", "21:00", "Allenamento", "Tecnico-tattico", "Palazzetto Mozzo"],
-    [2, "17:30", "18:30", "Palestra", "Forza squat VBT", "Palestra N Personal Fit Life"], [3, "19:00", "21:00", "Allenamento", "Situazionale", "Palazzetto Mozzo"],
-    [4, "19:00", "20:30", "Allenamento", "Rifinitura", "Palazzetto Mozzo"], [5, "18:00", "20:00", "Partita", "Campionato – trasferta", ""]];
+  const evs = [[0, "17:30", "19:00", "Palestra", "Forza + test CMJ pedane", "Palestra N Personal Fit Life"], [2, "17:30", "18:30", "Palestra", "Forza squat VBT", "Palestra N Personal Fit Life"],
+    [3, "20:30", "22:00", "Amichevole", "Amichevole vs Brembate", "Palazzetto Mozzo"], [5, "18:00", "20:00", "Partita campionato", "Campionato – trasferta", ""], [6, "09:00", "18:00", "Torneo", "Torneo di Natale", "Bergamo"]];
   for (const w of [0, 7]) for (const [d, st, en, ty, ti, pl] of evs) { const eid = newId() + d + w; data.events[eid] = { id: eid, date: C.addDays(wk, d + w), start: st, end: en, type: ty, title: ti, place: pl, createdBy: "Staff (prova)" }; }
+  const a0 = Object.keys(data.athletes)[0];
+  data.notes["n1"] = { id: "n1", athleteId: a0, text: "Riferisce fastidio alla spalla dx dopo la partita, monitorare in battuta.", author: "Allenatore prova", authorEmail: "allenatore@prova.it", createdAt: Date.now() - 864e5, date: C.addDays(end, -1) };
   data.staff["allenatore@prova.it"] = { id: "allenatore@prova.it", email: "allenatore@prova.it", name: "Allenatore prova", role: "allenatore" };
   await db.importAll(data);
 }

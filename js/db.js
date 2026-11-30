@@ -4,7 +4,7 @@ import { FIREBASE_CONFIG, ADMIN_EMAILS } from "./config.js";
 const V = "10.12.2";
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const isAdminEmail = e => ADMIN_EMAILS.map(x => x.toLowerCase()).includes((e || "").toLowerCase());
-const COLS = ["athletes", "entries", "cycles", "events", "jumps", "vbt", "staff"];
+const COLS = ["athletes", "entries", "cycles", "events", "jumps", "vbt", "notes", "staff"];
 
 export async function hashPin(salt, pin) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(salt + ":" + pin));
@@ -38,6 +38,10 @@ class DemoDB {
   async addEntry(e) { const id = uid(); this._set("entries", id, { ...e, id }); return { queued: false }; }
   async listEntries() { return this._all("entries"); }
   async deleteEntry(id) { this._del("entries", id); }
+  async updateEntry(id, patch) { const s = this._load(); if (s.entries?.[id]) { Object.assign(s.entries[id], patch); this._save(s); } }
+  async listNotes() { return this._all("notes"); }
+  async addNote(n) { const id = uid(); this._set("notes", id, { ...n, id }); }
+  async deleteNote(id) { this._del("notes", id); }
   async listCycles() { return this._all("cycles"); }
   async addCycle(c) { const id = uid(); this._set("cycles", id, { ...c, id }); }
   async deleteCycle(id) { this._del("cycles", id); }
@@ -119,6 +123,10 @@ class FireDB {
   }
   async listEntries() { return this._all("entries"); }
   async deleteEntry(id) { await this.F.deleteDoc(this.F.doc(this.db, "entries", id)); }
+  async updateEntry(id, patch) { await this.F.updateDoc(this.F.doc(this.db, "entries", id), patch); }
+  async listNotes() { return this._all("notes"); }
+  async addNote(n) { await this.F.setDoc(this.F.doc(this._c("notes")), n); }
+  async deleteNote(id) { await this.F.deleteDoc(this.F.doc(this.db, "notes", id)); }
   async listCycles() { return this._all("cycles"); }
   async addCycle(c) { await this.F.setDoc(this.F.doc(this._c("cycles")), c); }
   async deleteCycle(id) { await this.F.deleteDoc(this.F.doc(this.db, "cycles", id)); }
@@ -163,5 +171,7 @@ class FireDB {
   }
 }
 
-export const db = FIREBASE_CONFIG ? new FireDB() : new DemoDB();
+// ?demo nell'indirizzo = modalità prova anche se Firebase è configurato (dati solo su questo dispositivo)
+const FORCE_DEMO = new URLSearchParams(location.search).has("demo");
+export const db = FIREBASE_CONFIG && !FORCE_DEMO ? new FireDB() : new DemoDB();
 export const newId = uid;

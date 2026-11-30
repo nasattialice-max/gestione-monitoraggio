@@ -1,5 +1,5 @@
 // Calcoli: date, Hooper, carico (sRPE, ACWR), VBT (profilo carico-velocità, 1RM), ciclo.
-import { ALERTS, DEFAULT_MVT } from "./config.js";
+import { ALERTS, DEFAULT_MVT, MIN_PER_SET } from "./config.js";
 
 // ---------- date (stringhe YYYY-MM-DD, ora locale) ----------
 const z = n => String(n).padStart(2, "0");
@@ -41,9 +41,15 @@ export function hooperBaseline(mattine, beforeDate, days = 28) {
 }
 
 // ---------- carico interno ----------
+// minuti della seduta: durata, oppure (partite) set giocati × minuti per set
+export function sessionMinutes(d) {
+  if (d?.durata != null && d.durata !== "") return Number(d.durata);
+  if (d?.set != null && d.set !== "") return Number(d.set) * MIN_PER_SET;
+  return null;
+}
 export function sessionLoad(d) {
-  const r = Number(d?.rpe), m = Number(d?.durata);
-  return isFinite(r) && isFinite(m) ? r * m : 0;
+  const r = Number(d?.rpe), m = sessionMinutes(d);
+  return isFinite(r) && m != null && isFinite(m) ? r * m : 0;
 }
 export function dailyLoads(entries) {
   const map = {};
@@ -83,7 +89,9 @@ export function loadVelocity(sets, mvt = DEFAULT_MVT) {
   const fit = pts.length >= 2 ? linreg(pts) : null;
   let e1rm = null;
   if (fit && fit.slope < 0) { e1rm = (mvt - fit.intercept) / fit.slope; if (e1rm <= 0 || e1rm > 400) e1rm = null; }
-  return { pts, fit, e1rm, mvt };
+  const v0 = fit && fit.slope < 0 ? fit.intercept : null;
+  const loadAt = v => fit && fit.slope < 0 ? Math.max(0, (v - fit.intercept) / fit.slope) : null;
+  return { pts, fit, e1rm, mvt, v0, loadAt };
 }
 // Calo di velocità rispetto alla migliore allo stesso carico (±1 kg) nei 60 giorni precedenti.
 export function velocityDrop(palestre, entry) {

@@ -96,7 +96,13 @@ function weekHtml(d) {
     <b>${esc(e.title)}</b>${e.place ? ` <span class="mut small">📍 ${esc(e.place)}</span>` : ""}</li>`).join("")}</ul></div>`;
 }
 
-function visible(f, vals) { return !f.showIf || vals[f.showIf.key] === f.showIf.equals; }
+function visible(f, vals) {
+  const c = f.showIf; if (!c) return true;
+  const v = vals[c.key];
+  if ("gte" in c) return v != null && Number(v) >= c.gte;
+  if ("in" in c) return c.in.includes(v);
+  return v === c.equals;
+}
 
 function form(type) {
   const q = QUESTIONNAIRES[type];
@@ -108,6 +114,8 @@ function form(type) {
   const fieldHtml = f => {
     const v = vals[f.key];
     let inner = "";
+    if (f.type === "hidden") return "";
+    if (f.type === "section") return `<h2 style="margin:22px 0 4px">${esc(f.label)}</h2>${f.text ? `<p class="mut small" style="margin:0 0 10px">${esc(f.text)}</p>` : ""}`;
     if (f.type === "scale" || f.type === "rpe") {
       const min = f.type === "rpe" ? 0 : f.min, max = f.type === "rpe" ? 10 : f.max;
       const nums = Array.from({ length: max - min + 1 }, (_, i) => min + i);
@@ -190,6 +198,7 @@ function form(type) {
     if (badVel) { toast("Velocità non realistica: usa i m/s (es. 0.75)"); return; }
     const data = {};
     for (const f of shown) {
+      if (f.type === "section") continue;
       if (f.type === "sets") data.sets = vals.sets.filter(s => Number(s.load) > 0 && Number(s.vel) > 0).map(s => ({ load: Number(s.load), vel: Number(s.vel) }));
       else if (vals[f.key] != null && vals[f.key] !== "") data[f.key] = vals[f.key];
     }

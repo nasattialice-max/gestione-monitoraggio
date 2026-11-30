@@ -75,6 +75,15 @@ I salti finiscono nella scheda **Salti** di ogni giocatrice e nella colonna **CM
 
 Esporta la sessione in CSV o Excel e caricala in **Dati → Importa test**; puoi selezionare più file insieme. L'app riconosce da sola atleta, data, esercizio, carico e velocità media, e per ogni carico tiene la ripetizione più veloce. Le sedute finiscono nella scheda **VBT** (profilo carico-velocità e 1RM stimato) con la fonte indicata, accanto a quelle inserite dalle giocatrici. Se il nome del file contiene "gymaware" o "vitruve", la fonte viene riconosciuta in automatico; altrimenti la scegli prima di importare.
 
+## Menu dell'amministratore
+
+- **Profili**: una scheda per ogni giocatrice con stato (Disponibile, In recupero, Infortunata), CMJ medio e ultimo, 1RM stimato, carichi a 0,7 e 0,5 m/s e Hooper del giorno. Cliccandola si apre il profilo completo, con le schede Benessere, Carico, Salti, Squat F-V, Ciclo, Note e Dati inviati.
+- **Test**: si sceglie il giorno e si inseriscono per tutta la squadra il CMJ (altezza, RSImod, peak power, peso) e il back squat nel formato `40@0.85 50@0.72 60@0.58`. Da qui si importano anche i file di VALD, GymAware e Vitruve.
+- **Rosa**: anagrafica (data di nascita, altezza, peso, stato, infortunio), PIN, QR e staff.
+- In **Dati inviati** di ogni giocatrice puoi correggere o cancellare qualsiasi invio.
+
+Gli allenatori vedono tutto, ma modificano solo il calendario e possono scrivere **note** sulle giocatrici.
+
 ## Cose utili da sapere
 
 - **Domande dei questionari**: si cambiano in `js/config.js` (sezione `QUESTIONNAIRES`). Puoi modificare testi e opzioni o aggiungere domande. Non rinominare le `key` usate nei calcoli: sono elencate nel file.

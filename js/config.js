@@ -27,31 +27,41 @@ export const FIREBASE_CONFIG = {
 
 export const TEAM_NAME = "Volley Mozzo";
 
-// 2) Amministratore: la tua email. Vede e modifica tutto, gestisce rosa e staff.
-//    Gli altri allenatori li aggiungi dall'app (Rosa → Staff): vedono dashboard e
-//    calendario e possono inserire gli appuntamenti. Le stesse email vanno in firestore.rules.
+// 2) Amministratore: la tua email. Vede e modifica tutto, gestisce rosa, test e staff.
+//    Gli altri allenatori li aggiungi dall'app (Giocatrici → Staff): vedono tutto,
+//    modificano solo il calendario e possono scrivere note sulle giocatrici.
+//    Le stesse email vanno in firestore.rules.
 export const ADMIN_EMAILS = ["nasattialice@gmail.com"];
 
 // Cosa vedono gli allenatori (non amministratori)
 export const COACH_ACCESS = {
   dashboard: true,     // report del mattino e allarmi
   profili: true,       // profilo delle giocatrici (benessere, carico, VBT, salti)
-  ciclo: false         // fase del ciclo e scheda Ciclo
+  ciclo: true          // fase del ciclo e scheda Ciclo
 };
 
-// Tipi di appuntamento del calendario
+// Tipi di appuntamento del calendario (nome: colore)
 export const EVENT_TYPES = {
-  "Allenamento": "#0ea5e9",
-  "Palestra": "#22c55e",
-  "Partita": "#ef4444",
+  "Partita campionato": "#ef4444",
+  "Torneo": "#f97316",
+  "Amichevole": "#ec4899",
   "Test": "#eab308",
-  "Riunione": "#a855f7",
+  "Palestra": "#22c55e",
   "Altro": "#64748b"
 };
+
+// Stato della giocatrice (scheda anagrafica)
+export const ATHLETE_STATUS = { "Disponibile": "ok", "In recupero": "mid", "Infortunata": "high" };
+
+// Partite: minuti stimati per set, per calcolare il carico (RPE × minuti)
+export const MIN_PER_SET = 25;
 
 // Velocità minima (MVT) di default per stimare l'1RM nello squat (m/s).
 // Si può cambiare per singola giocatrice nella sua scheda.
 export const DEFAULT_MVT = 0.30;
+
+// Velocità obiettivo per i carichi di allenamento nel profilo squat
+export const TARGET_VELOCITIES = [{ v: 0.7, label: "Obiettivo velocità" }, { v: 0.5, label: "Obiettivo forza" }];
 
 // Soglie degli allarmi in dashboard
 export const ALERTS = {
@@ -70,13 +80,14 @@ export const ALERTS = {
 //  QUESTIONARI DELLE GIOCATRICI
 //  Puoi cambiare testi, aggiungere o togliere domande.
 //  ATTENZIONE: le "key" usate nei calcoli non vanno rinominate:
-//   mattina:   sonno, fatica, stress, doms (Hooper), oreSonno, ciclo
-//   pallavolo: rpe, durata, dolore, doloreInt
-//   palestra:  sets, rpe, durata
-//  Tipi: scale | rpe | number | yesno | choice | multi | text | sets
-//  showIf: { key: "ciclo", equals: true } mostra la domanda solo se...
+//   mattina:   sonno, fatica, stress, doms (Hooper), domsZone, oreSonno, ciclo
+//   pallavolo: tipo, rpe, durata, set, dolore, doloreInt
+//   palestra:  sets, cmjAltezza, cmjRsi, cmjPower, rpe, durata
+//  Tipi: scale | rpe | number | yesno | choice | multi | text | sets | section | hidden
+//  showIf: { key, equals } oppure { key, gte: 3 } oppure { key, in: [...] }
 // =====================================================================
 const hooperLabels = (best, worst) => ({ 1: best, 4: "Normale", 7: worst });
+const MATCH_TYPES = ["Partita campionato", "Torneo", "Amichevole"];
 
 export const QUESTIONNAIRES = {
   mattina: {
@@ -94,6 +105,11 @@ export const QUESTIONNAIRES = {
         labels: hooperLabels("Nessuno", "Altissimo"), required: true },
       { key: "doms", label: "Indolenzimento muscolare (DOMS)", type: "scale", min: 1, max: 7,
         labels: hooperLabels("Nessuno", "Fortissimo"), required: true },
+      { key: "domsZone", label: "Dove senti indolenzimento o dolore?", type: "multi", required: true,
+        options: ["Polpacci", "Quadricipiti", "Femorali", "Glutei", "Adduttori", "Schiena",
+                  "Spalle", "Braccia", "Ginocchia", "Caviglie", "Altro"],
+        showIf: { key: "doms", gte: 3 } },
+      { key: "domsNote", label: "Descrivi meglio (facoltativo)", type: "text", showIf: { key: "doms", gte: 3 } },
       { key: "ciclo", label: "Hai il ciclo oggi?", type: "yesno", required: true },
       { key: "flusso", label: "Flusso", type: "choice",
         options: ["Leggero", "Normale", "Abbondante"], showIf: { key: "ciclo", equals: true } },
@@ -109,10 +125,12 @@ export const QUESTIONNAIRES = {
     subtitle: "Entro 30 minuti dalla fine dell'allenamento o della partita",
     fields: [
       { key: "tipo", label: "Che cosa hai fatto?", type: "choice",
-        options: ["Allenamento", "Partita", "Amichevole"], required: true },
+        options: ["Allenamento", ...MATCH_TYPES], required: true },
       { key: "rpe", label: "Quanto è stato duro? (RPE)", type: "rpe", required: true },
-      { key: "durata", label: "Durata", type: "number", min: 0, max: 300, step: 5,
-        unit: "min", required: true },
+      { key: "durata", label: "Durata effettiva", type: "number", min: 0, max: 300, step: 5,
+        unit: "min", required: true, showIf: { key: "tipo", equals: "Allenamento" } },
+      { key: "set", label: "Set giocati (in campo)", type: "number", min: 0, max: 30, step: 1,
+        unit: "set", required: true, showIf: { key: "tipo", in: MATCH_TYPES } },
       { key: "dolore", label: "Hai dolore da qualche parte?", type: "yesno", required: true },
       { key: "doloreZona", label: "Dove?", type: "multi",
         options: ["Spalla dx", "Spalla sx", "Schiena", "Anca", "Ginocchio dx", "Ginocchio sx",
@@ -125,11 +143,16 @@ export const QUESTIONNAIRES = {
   palestra: {
     title: "Dopo palestra",
     icon: "🏋️",
-    subtitle: "Inserisci carico e velocità media della ripetizione migliore di ogni serie",
+    subtitle: "Back squat (carico e velocità) e CMJ",
     fields: [
-      { key: "esercizio", label: "Esercizio", type: "choice",
-        options: ["Back squat", "Front squat", "Half squat"], required: true, default: "Back squat" },
+      { key: "esercizio", type: "hidden", default: "Back squat" },
+      { key: "s1", label: "🏋️ Back squat", type: "section", text: "Per ogni serie: carico e velocità media della ripetizione migliore" },
       { key: "sets", label: "Serie (carico + velocità)", type: "sets", required: true },
+      { key: "s2", label: "🦘 CMJ", type: "section", text: "Il salto migliore (se oggi l'hai fatto)" },
+      { key: "cmjAltezza", label: "Altezza", type: "number", min: 5, max: 80, step: 0.1, unit: "cm" },
+      { key: "cmjRsi", label: "RSI modificato", type: "number", min: 0, max: 2, step: 0.01, unit: "m/s" },
+      { key: "cmjPower", label: "Peak power", type: "number", min: 0, max: 8000, step: 1, unit: "W" },
+      { key: "s3", label: "Seduta", type: "section" },
       { key: "rpe", label: "Quanto è stata dura la seduta? (RPE)", type: "rpe", required: true },
       { key: "durata", label: "Durata seduta", type: "number", min: 0, max: 240, step: 5,
         unit: "min", required: true },

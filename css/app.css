@@ -76,3 +76,10 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 .sticky-bottom button{width:100%;padding:15px;font-size:1.05rem}
 .center{text-align:center}
 @media print{header.top,nav.tabs,.noprint{display:none!important}body{background:#fff;color:#000}.card{border:none}}
+.avatar{width:44px;height:44px;border-radius:50%;background:var(--acc2);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;flex:none}
+.pcards{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
+.pcard{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px;cursor:pointer;color:var(--txt);text-decoration:none;display:block}
+.pcard:hover{border-color:var(--acc)}
+.pcard .stats{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;margin-top:10px;font-size:.85rem}
+.pcard .stats b{display:block;font-size:1.05rem}
+.ttable input{padding:6px 8px;min-width:70px}
