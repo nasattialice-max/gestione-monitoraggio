@@ -1,5 +1,5 @@
 // Livello dati: Firebase (Firestore + Auth) se configurato, altrimenti modalità prova (localStorage).
-import { FIREBASE_CONFIG, ADMIN_EMAILS } from "./config.js";
+import { FIREBASE_CONFIG, ADMIN_EMAILS } from "./config.js?v=20261130c";
 
 const V = "10.12.2";
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);

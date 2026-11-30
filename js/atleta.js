@@ -1,7 +1,7 @@
-import { QUESTIONNAIRES, RPE_LABELS, TEAM_NAME, EVENT_TYPES } from "./config.js";
-import { db, hashPin } from "./db.js";
-import { today, addDays, itDateLong } from "./calc.js";
-import { esc, $, $$, toast, demoBanner, scaleColor } from "./ui.js";
+import { QUESTIONNAIRES, RPE_LABELS, TEAM_NAME, EVENT_TYPES } from "./config.js?v=20261130c";
+import { db, hashPin } from "./db.js?v=20261130c";
+import { today, addDays, itDateLong } from "./calc.js?v=20261130c";
+import { esc, $, $$, toast, demoBanner, scaleColor } from "./ui.js?v=20261130c";
 
 const app = $("#app");
 const LS_ME = "vm_atleta";

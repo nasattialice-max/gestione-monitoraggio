@@ -1,8 +1,8 @@
-import { TEAM_NAME, DEFAULT_MVT, QUESTIONNAIRES, COACH_ACCESS, EVENT_TYPES, ATHLETE_STATUS, TARGET_VELOCITIES, MIN_PER_SET } from "./config.js";
-import { buildJumps, buildVbt, readTable, detectKind, sourceFromName, buildRoster } from "./importcsv.js";
-import { db, hashPin, newId } from "./db.js";
-import * as C from "./calc.js";
-import { esc, $, $$, toast, demoBanner, download, scaleColor, ask } from "./ui.js";
+import { TEAM_NAME, DEFAULT_MVT, QUESTIONNAIRES, COACH_ACCESS, EVENT_TYPES, ATHLETE_STATUS, TARGET_VELOCITIES, MIN_PER_SET } from "./config.js?v=20261130c";
+import { buildJumps, buildVbt, readTable, detectKind, sourceFromName, buildRoster } from "./importcsv.js?v=20261130c";
+import { db, hashPin, newId } from "./db.js?v=20261130c";
+import * as C from "./calc.js?v=20261130c";
+import { esc, $, $$, toast, demoBanner, download, scaleColor, ask } from "./ui.js?v=20261130c";
 
 const app = $("#app"), dlg = $("#dlg");
 const S = { date: C.today(), user: null, athletes: [], roster: [], entries: [], cycles: [], events: [], jumps: [], vbt: [], notes: [], staff: [],

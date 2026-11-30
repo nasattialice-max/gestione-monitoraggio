@@ -1,5 +1,5 @@
 // Calcoli: date, Hooper, carico (sRPE, ACWR), VBT (profilo carico-velocità, 1RM), ciclo.
-import { ALERTS, DEFAULT_MVT, MIN_PER_SET } from "./config.js";
+import { ALERTS, DEFAULT_MVT, MIN_PER_SET } from "./config.js?v=20261130c";
 
 // ---------- date (stringhe YYYY-MM-DD, ora locale) ----------
 const z = n => String(n).padStart(2, "0");
