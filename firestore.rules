@@ -1,0 +1,61 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // >>> METTI QUI LA TUA EMAIL (la stessa di ADMIN_EMAILS in js/config.js), in minuscolo <<<
+    function adminEmails() { return ['nasattialice@gmail.com']; }
+
+    function email() { return request.auth.token.email.lower(); }
+    function signedIn() { return request.auth != null; }
+    function hasEmail() { return signedIn() && request.auth.token.email != null; }
+    function staffDoc() { return /databases/$(database)/documents/staff/$(email()); }
+    function isAdmin() {
+      return hasEmail() && (email() in adminEmails()
+        || (exists(staffDoc()) && get(staffDoc()).data.role == 'admin'));
+    }
+    // Allenatori aggiunti dall'amministratore in "Giocatrici → Staff"
+    function isStaff() { return hasEmail() && (isAdmin() || exists(staffDoc())); }
+
+    // Elenco staff: lo gestisce l'amministratore; ognuno può leggere il proprio ruolo.
+    match /staff/{mail} {
+      allow read: if isAdmin() || (hasEmail() && email() == mail);
+      allow write: if isAdmin();
+    }
+
+    // Elenco nomi + PIN cifrati: lo legge il portale giocatrici, lo scrive solo l'amministratore.
+    match /public/roster {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Schede giocatrici e salti: lo staff legge, l'amministratore modifica.
+    // (I salti automatici da VALD li scrive lo script con credenziali di servizio.)
+    match /athletes/{id} { allow read: if isStaff(); allow write: if isAdmin(); }
+    match /jumps/{id}    { allow read: if isStaff(); allow write: if isAdmin(); }
+    match /vbt/{id}      { allow read: if isStaff(); allow write: if isAdmin(); }   // GymAware / Vitruve
+
+    // Ciclo: solo amministratore. Se in config.js metti COACH_ACCESS.ciclo = true,
+    // cambia "isAdmin()" in "isStaff()" nella riga "allow read" qui sotto.
+    match /cycles/{id} { allow read: if isAdmin(); allow write: if isAdmin(); }
+
+    // Appuntamenti: li vedono anche le giocatrici, li inserisce lo staff.
+    match /events/{id} {
+      allow read: if signedIn();
+      allow write: if isStaff();
+    }
+
+    // Invii dei questionari: le giocatrici possono solo AGGIUNGERE.
+    match /entries/{id} {
+      allow read: if isStaff();
+      allow update, delete: if isAdmin();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['athleteId', 'athleteName', 'type', 'date', 'createdAt', 'data'])
+        && request.resource.data.athleteId is string
+        && request.resource.data.type in ['mattina', 'pallavolo', 'palestra']
+        && request.resource.data.date is string
+        && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.data is map
+        && request.resource.data.data.size() <= 30;
+    }
+  }
+}
