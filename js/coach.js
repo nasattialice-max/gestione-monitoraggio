@@ -1,5 +1,5 @@
 import { TEAM_NAME, DEFAULT_MVT, QUESTIONNAIRES, COACH_ACCESS, EVENT_TYPES, ATHLETE_STATUS, TARGET_VELOCITIES, MIN_PER_SET } from "./config.js";
-import { buildJumps, buildVbt, readTable, detectKind, sourceFromName } from "./importcsv.js";
+import { buildJumps, buildVbt, readTable, detectKind, sourceFromName, buildRoster } from "./importcsv.js";
 import { db, hashPin, newId } from "./db.js";
 import * as C from "./calc.js";
 import { esc, $, $$, toast, demoBanner, download, scaleColor, ask } from "./ui.js";
@@ -20,6 +20,7 @@ const playerJumps = id => S.entries.filter(e => e.athleteId === id && e.type ===
 const jumpsOf = id => S.jumps.filter(j => j.athleteId === id).concat(playerJumps(id));
 const notesOf = id => S.notes.filter(n => n.athleteId === id).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 const SRC = { "vald-api": "VALD automatico", vald: "VALD", csv: "CSV", gymaware: "GymAware", vitruve: "Vitruve", manuale: "Inserito", file: "File", giocatrice: "Giocatrice" };
+const ageOf = a => age(a.nascita) ?? (a.eta ?? null);
 const age = d => { if (!d) return null; const b = C.parse(d), t = new Date(); let a = t.getFullYear() - b.getFullYear(); if (t < new Date(t.getFullYear(), b.getMonth(), b.getDate())) a--; return a; };
 const statusPill = a => a.stato && a.stato !== "Disponibile" ? pill(a.stato, ATHLETE_STATUS[a.stato] || "info") : "";
 const initials = n => n.split(/\s+/).map(x => x[0] || "").join("").slice(0, 2).toUpperCase();
@@ -209,7 +210,9 @@ function rosaView() {
         <div><p class="small" style="word-break:break-all">${esc(portalUrl())}</p>
         <button class="ghost sm" id="cp">Copia link</button> <button class="ghost sm" id="pr">Stampa</button></div></div></div>
       <div class="card"><h2>Rosa</h2><p class="mut">${list.filter(a => a.active !== false).length} giocatrici attive</p>
-        <button id="new">+ Nuova giocatrice</button></div>
+        <div class="row"><button id="new">+ Nuova giocatrice</button><label class="btn ghost" style="cursor:pointer">📥 Importa giocatrici (Excel/CSV)<input type="file" id="rimp" accept=".csv,.xlsx,.xls" hidden></label>
+        <button class="ghost sm" id="rtpl">Scarica modello</button></div>
+        <p class="small mut">Il file può avere le colonne: Nome, Cognome (o "Nome e cognome"), Data di nascita (o Età), Ruolo, Altezza, Peso. Le giocatrici già presenti vengono aggiornate, le nuove create con un PIN.</p></div>
     </div>
     <div class="card scroll"><table><thead><tr><th>Nome</th><th>Ruolo</th><th>PIN</th><th>Ultimo invio</th><th>Stato</th><th></th></tr></thead>
       <tbody>${list.map(a => {
@@ -230,6 +233,8 @@ function rosaView() {
   $("#cp").onclick = () => navigator.clipboard.writeText(portalUrl()).then(() => toast("Link copiato"), () => toast(portalUrl(), 6000));
   $("#pr").onclick = () => printQr(portalUrl(), `${TEAM_NAME} – Monitoraggio`, "Inquadra, scegli il tuo nome, inserisci il PIN");
   $("#new").onclick = () => editAthlete(null);
+  $("#rtpl").onclick = () => download("modello-giocatrici.csv", "\ufeffNome;Cognome;Data di nascita;Ruolo;Altezza (cm);Peso (kg)\nGiulia;Rossi;15/03/2007;Palleggiatrice;175;64\n", "text/csv");
+  $("#rimp").onchange = async e => { const f = e.target.files[0]; e.target.value = ""; if (f) importRoster(f); };
   $$("[data-ed]").forEach(b => b.onclick = () => editAthlete(b.dataset.ed));
   $("#newst").onclick = () => {
     dlg.innerHTML = `<h2>Nuovo allenatore</h2>
@@ -247,6 +252,42 @@ function rosaView() {
   };
   $$("[data-dst]").forEach(b => b.onclick = async () => { if (!(await ask("Togliere l'accesso a " + b.dataset.dst + "?"))) return; await db.deleteStaff(b.dataset.dst); S.staff = await db.listStaff(); render(); });
   $$("[data-qr]").forEach(b => b.onclick = () => { const a = athlete(b.dataset.qr); printQr(portalUrl(a.id), a.name, a.pin ? `PIN: ${a.pin}` : ""); });
+}
+
+async function importRoster(file) {
+  let list;
+  try { list = buildRoster(await readTable(file), S.athletes); } catch (e) { return toast(e.message, 6000); }
+  if (!list.length) return toast("Nessuna giocatrice trovata nel file");
+  dlg.style.maxWidth = "860px";
+  dlg.innerHTML = `<h2>Importa giocatrici (${list.length})</h2>
+    <p class="small mut">Togli la spunta a chi non vuoi importare. "Aggiorna" = già presente: vengono aggiornati solo i campi compilati nel file.</p>
+    <div class="scroll" style="max-height:55vh"><table><thead><tr><th></th><th>Nome</th><th>Nascita / età</th><th>Ruolo</th><th>Altezza</th><th>Peso</th><th></th></tr></thead><tbody>
+    ${list.map((r, i) => `<tr><td><input type="checkbox" data-i="${i}" checked></td><td><b>${esc(r.name)}</b></td>
+      <td>${r.nascita ? C.itDate(r.nascita) + " " + r.nascita.slice(0, 4) : r.eta ? r.eta + " anni" : "—"}</td><td>${esc(r.ruolo || "")}</td>
+      <td>${r.altezza ?? "—"}</td><td>${r.peso ?? "—"}</td>
+      <td>${r.match ? pill("Aggiorna " + r.match.name, "info") : pill("Nuova", "ok")}</td></tr>`).join("")}</tbody></table></div>
+    <div class="row" style="margin-top:12px"><button id="ri_ok">Importa</button><button class="ghost" id="ri_x">Annulla</button></div>`;
+  dlg.showModal();
+  $("#ri_x").onclick = () => { dlg.close(); dlg.style.maxWidth = ""; };
+  $("#ri_ok").onclick = async () => {
+    const sel = $$("input[data-i]", dlg).filter(c => c.checked).map(c => list[c.dataset.i]);
+    $("#ri_ok").disabled = true; $("#ri_ok").textContent = "Importo…";
+    let roster = [...S.roster], created = 0, updated = 0;
+    try {
+      for (const r of sel) {
+        const base = r.match || { id: newId(), pin: String(Math.floor(1000 + Math.random() * 9000)), mvt: DEFAULT_MVT, contraccezione: false, active: true, note: "", stato: "Disponibile" };
+        const upd = { ...base, name: r.name };
+        for (const k of ["nascita", "eta", "ruolo", "altezza", "peso"]) if (r[k] != null && r[k] !== "") upd[k] = r[k];
+        const salt = newId();
+        roster = [...roster.filter(x => x.id !== upd.id), { id: upd.id, name: upd.name, active: upd.active !== false, salt, pinHash: await hashPin(salt, upd.pin) }];
+        await db.saveAthlete(upd, roster);
+        S.athletes = [...S.athletes.filter(x => x.id !== upd.id), upd];
+        r.match ? updated++ : created++;
+      }
+      S.roster = roster; dlg.close(); dlg.style.maxWidth = ""; render();
+      toast(`Fatto: ${created} nuove, ${updated} aggiornate. I PIN sono nella tabella Rosa.`, 5000);
+    } catch (e) { toast("Errore: " + e.message, 6000); $("#ri_ok").disabled = false; $("#ri_ok").textContent = "Importa"; }
+  };
 }
 
 function qrImg(text) { const q = qrcode(0, "M"); q.addData(text); q.make(); return q.createImgTag(6, 8); }
@@ -284,7 +325,7 @@ function editAthlete(id) {
     if (!/^\d{4}$/.test(pin)) return toast("Il PIN deve avere 4 cifre");
     const upd = { ...a, name, ruolo: $("#f_ruolo").value.trim(), pin, mvt: Number($("#f_mvt").value) || DEFAULT_MVT,
       contraccezione: $("#f_cc").checked, valdName: $("#f_vald").value.trim(),
-      nascita: $("#f_nas").value || null, altezza: Number($("#f_alt").value) || null, peso: Number($("#f_peso").value) || null,
+      nascita: $("#f_nas").value || null, eta: $("#f_nas").value ? null : (a.eta ?? null), altezza: Number($("#f_alt").value) || null, peso: Number($("#f_peso").value) || null,
       stato: $("#f_stato").value, infortunio: $("#f_inf").value.trim(), active: $("#f_act").checked, note: $("#f_note").value };
     const salt = newId();
     const pub = { id: a.id, name, active: upd.active, salt, pinHash: await hashPin(salt, pin) };
@@ -319,7 +360,7 @@ function profileView() {
     <div class="row" style="margin-bottom:10px"><a href="#profili" class="btn ghost sm">← Profili</a>
       <div class="avatar">${esc(initials(a.name))}</div>
       <div style="flex:1"><h1 style="margin:0">${esc(a.name)} ${pill(a.stato || "Disponibile", ATHLETE_STATUS[a.stato || "Disponibile"])}</h1>
-        <div class="small mut">${[a.ruolo, age(a.nascita) != null ? age(a.nascita) + " anni" : null, a.altezza ? a.altezza + " cm" : null, a.peso ? fmtN(a.peso) + " kg" : null].filter(Boolean).map(esc).join(" · ")}</div></div>
+        <div class="small mut">${[a.ruolo, ageOf(a) != null ? ageOf(a) + " anni" : null, a.altezza ? a.altezza + " cm" : null, a.peso ? fmtN(a.peso) + " kg" : null].filter(Boolean).map(esc).join(" · ")}</div></div>
       ${isAdmin() ? `<a class="btn ghost sm" href="#test">+ Test</a><button class="ghost sm" id="ed">Modifica</button>` : ""}</div>
     ${a.infortunio ? `<div class="card" style="border-color:var(--bad)"><b>🩹 Infortunio / note mediche:</b> ${esc(a.infortunio)}</div>` : ""}
     <div class="grid g4" style="margin-bottom:14px">

@@ -19,9 +19,9 @@ export function parseCSV(text) {
   return rows.filter(r => r.some(x => x.trim() !== ""));
 }
 
-const num = v => { if (v == null) return null; const n = Number(String(v).trim().replace(/\s/g, "").replace(",", ".")); return isFinite(n) ? n : null; };
+const num = v => { if (v == null || String(v).trim() === "") return null; const n = Number(String(v).trim().replace(/\s/g, "").replace(",", ".")); return isFinite(n) ? n : null; };
 
-function parseDate(v) {
+export function parseDate(v) {
   v = String(v || "").trim(); let m;
   if ((m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
   if ((m = v.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/))) {
@@ -150,4 +150,36 @@ export function buildVbt(rows, athletes, source = "file", defaultExercise = "Bac
     return { name: g.name, athleteId: a?.id || null, date: g.date, exercise: g.exercise, reps: g.reps,
       sets: [...g.loads.values()].sort((x, y) => x.load - y.load), source };
   }).sort((x, y) => x.date.localeCompare(y.date) || x.name.localeCompare(y.name));
+}
+
+// ======================= import anagrafica giocatrici =======================
+export function rosterColumns(header) {
+  const h = header.map(x => String(x).trim().toLowerCase());
+  const find = (res, not) => { for (const re of res) { const i = h.findIndex(x => re.test(x) && !(not && not.test(x))); if (i >= 0) return i; } return -1; };
+  return {
+    full: find([/nome e cognome|cognome e nome|nominativo|giocatrice|atleta|full ?name/]),
+    nome: find([/^nome$/, /first ?name/, /^name$/]),
+    cognome: find([/^cognome$/, /cognome|surname|last ?name/]),
+    nascita: find([/nascita|birth|data di nascita|nata il|^data$/]),
+    eta: find([/^et[aà]( |$)|^age$|anni/]),
+    ruolo: find([/ruolo|role|posizione/]),
+    altezza: find([/altezza|height|statura/]),
+    peso: find([/peso|weight|massa/])
+  };
+}
+const cap = s => String(s || "").trim().toLowerCase().replace(/(^|[\s'-])\S/g, m => m.toUpperCase());
+export function buildRoster(rows, athletes) {
+  const c = rosterColumns(rows[0]);
+  if (c.full < 0 && c.nome < 0) throw new Error("Non trovo la colonna Nome (o Nome e cognome) nel file.");
+  return rows.slice(1).map(r => {
+    const name = c.full >= 0 ? cap(r[c.full]) : cap(`${r[c.nome] || ""} ${c.cognome >= 0 ? r[c.cognome] || "" : ""}`);
+    if (!name.trim()) return null;
+    const nascita = c.nascita >= 0 ? parseDate(r[c.nascita]) : null;
+    const eta = c.eta >= 0 ? num(r[c.eta]) : null;
+    let alt = c.altezza >= 0 ? num(r[c.altezza]) : null; if (alt && alt < 3) alt = Math.round(alt * 100); // metri → cm
+    const out = { name: name.replace(/\s+/g, " ").trim(), nascita, eta: nascita ? null : eta, ruolo: c.ruolo >= 0 ? String(r[c.ruolo] || "").trim() : "",
+      altezza: alt || null, peso: c.peso >= 0 ? num(r[c.peso]) : null };
+    out.match = matchAthlete(out.name, athletes) || null;
+    return out;
+  }).filter(Boolean);
 }
